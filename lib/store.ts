@@ -1,6 +1,6 @@
 import { promises as fs } from "fs";
 import path from "path";
-import { Redis } from "@upstash/redis";
+import { put, head } from "@vercel/blob";
 
 export type DateResponse = {
   id: string;
@@ -12,20 +12,8 @@ export type DateResponse = {
   createdAt: string;
 };
 
-const REDIS_KEY = "date-responses";
-
-const redis =
-  process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN
-    ? new Redis({
-        url: process.env.KV_REST_API_URL,
-        token: process.env.KV_REST_API_TOKEN,
-      })
-    : process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
-      ? new Redis({
-          url: process.env.UPSTASH_REDIS_REST_URL,
-          token: process.env.UPSTASH_REDIS_REST_TOKEN,
-        })
-      : null;
+const BLOB_PATHNAME = "date-responses.json";
+const useBlob = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DATA_FILE = path.join(DATA_DIR, "responses.json");
@@ -49,20 +37,36 @@ async function getResponsesFromFile(): Promise<DateResponse[]> {
   }
 }
 
-async function addResponseToFile(
-  entry: DateResponse
-): Promise<void> {
+async function addResponseToFile(entry: DateResponse): Promise<void> {
   const responses = await getResponsesFromFile();
   responses.unshift(entry);
   await fs.writeFile(DATA_FILE, JSON.stringify(responses, null, 2), "utf-8");
 }
 
-export async function getResponses(): Promise<DateResponse[]> {
-  if (redis) {
-    const responses = await redis.get<DateResponse[]>(REDIS_KEY);
-    return responses ?? [];
+async function getResponsesFromBlob(): Promise<DateResponse[]> {
+  try {
+    const blob = await head(BLOB_PATHNAME);
+    const res = await fetch(blob.url, { cache: "no-store" });
+    if (!res.ok) return [];
+    return (await res.json()) as DateResponse[];
+  } catch {
+    return [];
   }
-  return getResponsesFromFile();
+}
+
+async function addResponseToBlob(entry: DateResponse): Promise<void> {
+  const responses = await getResponsesFromBlob();
+  responses.unshift(entry);
+  await put(BLOB_PATHNAME, JSON.stringify(responses, null, 2), {
+    access: "public",
+    contentType: "application/json",
+    allowOverwrite: true,
+    addRandomSuffix: false,
+  });
+}
+
+export async function getResponses(): Promise<DateResponse[]> {
+  return useBlob ? getResponsesFromBlob() : getResponsesFromFile();
 }
 
 export async function addResponse(
@@ -74,13 +78,11 @@ export async function addResponse(
     createdAt: new Date().toISOString(),
   };
 
-  if (redis) {
-    const responses = (await redis.get<DateResponse[]>(REDIS_KEY)) ?? [];
-    responses.unshift(newEntry);
-    await redis.set(REDIS_KEY, responses);
-    return newEntry;
+  if (useBlob) {
+    await addResponseToBlob(newEntry);
+  } else {
+    await addResponseToFile(newEntry);
   }
 
-  await addResponseToFile(newEntry);
   return newEntry;
 }
