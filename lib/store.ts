@@ -1,6 +1,6 @@
 import { promises as fs } from "fs";
 import path from "path";
-import { put, head } from "@vercel/blob";
+import { put, get } from "@vercel/blob";
 
 export type DateResponse = {
   id: string;
@@ -45,10 +45,13 @@ async function addResponseToFile(entry: DateResponse): Promise<void> {
 
 async function getResponsesFromBlob(): Promise<DateResponse[]> {
   try {
-    const blob = await head(BLOB_PATHNAME);
-    const res = await fetch(blob.url, { cache: "no-store" });
-    if (!res.ok) return [];
-    return (await res.json()) as DateResponse[];
+    const result = await get(BLOB_PATHNAME, {
+      access: "private",
+      useCache: false,
+    });
+    if (!result || !result.stream) return [];
+    const text = await new Response(result.stream).text();
+    return JSON.parse(text) as DateResponse[];
   } catch {
     return [];
   }
@@ -58,7 +61,7 @@ async function addResponseToBlob(entry: DateResponse): Promise<void> {
   const responses = await getResponsesFromBlob();
   responses.unshift(entry);
   await put(BLOB_PATHNAME, JSON.stringify(responses, null, 2), {
-    access: "public",
+    access: "private",
     contentType: "application/json",
     allowOverwrite: true,
     addRandomSuffix: false,
